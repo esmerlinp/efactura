@@ -3769,7 +3769,19 @@ def invoice_detail(invoice_id):
         invoice['quotationExpired'] = bool(expiry.get('expired'))
         invoice['quotationExpiryDate'] = expiry.get('expiry_date') or ''
 
-    detail_page = 'proformas' if invoice.get('documentType') == 'proforma' else ('quotations' if invoice.get('isQuotation') else 'invoices')
+    ecf_type = str(invoice.get('ecfType') or '').upper()
+    is_fiscal_note = (
+        'E33' in ecf_type or 'E34' in ecf_type
+        or 'NOTA DE CRÉDITO' in ecf_type or 'NOTA DE CREDITO' in ecf_type
+        or 'NOTA DE DÉBITO' in ecf_type or 'NOTA DE DEBITO' in ecf_type
+        or ecf_type in ('33', '34')
+    )
+    detail_page = (
+        'proformas' if invoice.get('documentType') == 'proforma'
+        else 'quotations' if invoice.get('isQuotation')
+        else 'fiscal_notes' if is_fiscal_note
+        else 'invoices'
+    )
     warehouses = DatabaseService.get_warehouses(owner_uid, company_id=company_id, sandbox=sandbox)
     credit_note_return_items = []
     if 'E34' in str(invoice.get('ecfType', '')) or str(invoice.get('ecfType', '')) in ('34', 'Nota de Crédito'):
