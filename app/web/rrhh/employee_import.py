@@ -14,6 +14,7 @@ from app.utils.hr_utils import is_active_equivalent
 from app.extensions import limiter
 from app.data.nationality_catalog import is_valid_nationality_code, LEGACY_NATIONALITY_CODE_MAP
 from app.data.disability_catalog import normalize_disability
+from app.web.bank_entities import get_active_bank_entities
 import csv, html, io, json, os, re, uuid, threading
 # ═══════════════════════════════════════════════════════════════════════════
 # IMPORTACIÓN MASIVA DE EMPLEADOS — Onboarding de 4 pasos
@@ -155,8 +156,7 @@ def employee_import():
         ACCOUNT_TYPES, ID_TYPES, PAYROLL_FREQUENCIES
     )
 
-    bank_entities_list = DatabaseService.get_bank_entities(owner_uid, sandbox=sandbox, company_id=company_id)
-    bank_names = [be["name"] for be in bank_entities_list if be.get("active")]
+    bank_names = [be["name"] for be in get_active_bank_entities(owner_uid, sandbox, company_id)]
 
     system_defaults = {
         "position": [p["name"] for p in positions],
@@ -327,8 +327,10 @@ def employee_import_process():
     from app.services import hr_data_service as hr
     from app.services.payroll_audit_service import log_action
 
-    bank_entities_list = DatabaseService.get_bank_entities(owner_uid, sandbox=sandbox, company_id=company_id)
-    bank_names_map = {be["name"].strip().lower(): be["name"] for be in bank_entities_list if be.get("active")}
+    bank_names_map = {
+        be["name"].strip().lower(): be["name"]
+        for be in get_active_bank_entities(owner_uid, sandbox, company_id)
+    }
 
     existing_candidates = hr.get_employees(company_id, sandbox=sandbox)
     active_cedulas = set()
@@ -695,4 +697,3 @@ def employee_import_status(job_id):
         except Exception:
             return jsonify({"status": "not_found", "error": "Error al leer el estado del job"}), 500
     return jsonify({"status": "not_found", "error": "Job no encontrado"}), 404
-

@@ -102,6 +102,21 @@ def _seed_default_banks(db, uid, sandbox, company_id):
             db.save_bank_entity(uid, entity_id, entity_dict, sandbox=sandbox, company_id=company_id)
 
 
+def get_active_bank_entities(owner_uid, sandbox=True, company_id=None):
+    """Return active banks, initializing the company catalog when necessary."""
+    from app.services.db_service import DatabaseService
+
+    entities = DatabaseService.get_bank_entities(
+        owner_uid, sandbox=sandbox, company_id=company_id
+    )
+    if not entities:
+        _seed_default_banks(DatabaseService, owner_uid, sandbox, company_id)
+        entities = DatabaseService.get_bank_entities(
+            owner_uid, sandbox=sandbox, company_id=company_id
+        )
+    return [entity for entity in entities if entity.get("active")]
+
+
 @web_bank_entities_bp.route('/banks/entities')
 def list_bank_entities():
     if 'user' not in session:

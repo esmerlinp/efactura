@@ -20,6 +20,7 @@ from app.services.payroll_audit_service import log_action, get_audit_log
 from app.data.occupations_catalog import OCCUPATIONS
 from app.data.nationality_catalog import SIRLA_NATIONALITIES
 from app.data.disability_catalog import SIRLA_DISABILITIES, normalize_disability
+from app.web.bank_entities import get_active_bank_entities
 
 
 def _can_manage_employees() -> bool:
@@ -742,8 +743,7 @@ def employee_new():
     payroll_groups.sort(key=lambda g: g.get("name", ""))
     from app.services.db_service import DatabaseService
     branches = DatabaseService.get_branches(owner_uid, sandbox=sandbox, company_id=company_id)
-    bank_entities_list = DatabaseService.get_bank_entities(owner_uid, sandbox=sandbox, company_id=company_id)
-    bank_names = [be["name"] for be in bank_entities_list if be.get("active")]
+    bank_names = [be["name"] for be in get_active_bank_entities(owner_uid, sandbox, company_id)]
 
     from app.data.occupations_catalog import OCCUPATIONS
     from app.data.education_catalog import SIRLA_EDUCATION_LEVELS
@@ -934,8 +934,7 @@ def employee_edit(employee_id):
     payroll_groups.sort(key=lambda g: g.get("name", ""))
     from app.services.db_service import DatabaseService
     branches = DatabaseService.get_branches(owner_uid, sandbox=sandbox, company_id=company_id)
-    bank_entities_list = DatabaseService.get_bank_entities(owner_uid, sandbox=sandbox, company_id=company_id)
-    bank_names = [be["name"] for be in bank_entities_list if be.get("active")]
+    bank_names = [be["name"] for be in get_active_bank_entities(owner_uid, sandbox, company_id)]
 
     # Horario a mostrar: propio (si personalizado) o heredado del puesto
     display_schedule = {}
@@ -1321,8 +1320,7 @@ def employee_rehire_form(employee_id):
     payroll_groups.sort(key=lambda g: g.get("name", ""))
     from app.services.db_service import DatabaseService
     branches = DatabaseService.get_branches(owner_uid, sandbox=sandbox, company_id=company_id)
-    bank_entities_list = DatabaseService.get_bank_entities(owner_uid, sandbox=sandbox, company_id=company_id)
-    bank_names = [be["name"] for be in bank_entities_list if be.get("active")]
+    bank_names = [be["name"] for be in get_active_bank_entities(owner_uid, sandbox, company_id)]
     # Defaults de preselección desde la relación anterior (fallback a snapshot del empleado)
     prev_position_id = (previous.get("positionId") or employee.get("positionId") or "")
     prev_position_name = (previous.get("position") or employee.get("position") or "")
