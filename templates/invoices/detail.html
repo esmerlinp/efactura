@@ -1487,6 +1487,14 @@
              </button>
              {% endif %}
 
+             {% set is_credit_note = 'E34' in (invoice.ecfType | string) or 'Nota de Crédito' in (invoice.ecfType | string) or invoice.ecfType == '34' %}
+             {% if is_credit_note and invoice.encf and invoice.status not in ('Borrador', 'Anulada', 'Rechazado DGII', 'Rechazada') %}
+              <button type="button" onclick="openCreditNoteReturnModal()" class="btn btn-secondary" style="width:100%;border-color:#d97706;color:#b45309;display:inline-flex;align-items:center;justify-content:center;gap:8px;{% if not credit_note_return_items %}opacity:.45;cursor:not-allowed;{% endif %}" {% if not credit_note_return_items %}disabled{% endif %}>
+                 <i class="fa-solid fa-box-open"></i>
+                 <span>Devolución de mercancía</span>
+             </button>
+             {% endif %}
+
              {% if invoice.retainedISR|default(0.0) > 0 or invoice.retainedITBIS|default(0.0) > 0 %}
             <a href="{{ url_for('web_invoices.invoice_retention_letter', invoice_id=invoice.id) }}?action=download"
                 class="btn btn-secondary"
@@ -1501,8 +1509,8 @@
             </button>
             {% endif %}
 
-            {% set is_note = 'Nota de' in (invoice.ecfType | ecf_label) %}
-            {% if not invoice.isQuotation and invoice.encf and not is_note and invoice.status != 'Rechazado DGII' %}
+             {% set is_note = 'Nota de' in (invoice.ecfType | ecf_label) %}
+             {% if not invoice.isQuotation and invoice.encf and not is_note and invoice.status != 'Rechazado DGII' %}
             <!-- Notas de Crédito / Débito (Ley 32-23) -->
             <a href="{{ url_for('web_invoices.new_invoice_route') }}?reference_invoice_id={{ invoice.id }}&note_type=E34"
                 class="btn btn-secondary"
@@ -1625,11 +1633,14 @@
                                 <i class="fa-solid fa-circle-xmark"></i>
                             {% elif log.action in ['SEND_EMAIL'] %}
                                 <i class="fa-solid fa-paper-plane"></i>
-                            {% elif log.action in ['CONVERT_DOCUMENT'] %}
-                                <i class="fa-solid fa-file-invoice-dollar"></i>
+                             {% elif log.action in ['CONVERT_DOCUMENT'] %}
+                                 <i class="fa-solid fa-file-invoice-dollar"></i>
+                             {% elif log.action in ['INVENTORY_RETURN'] %}
+                                 <i class="fa-solid fa-box-open"></i>
                             {% else %}
                                 <i class="fa-solid fa-info"></i>
                             {% endif %}
+
                         </div>
                         
                         <!-- Details Content Card -->
@@ -1661,6 +1672,27 @@
                                         <span style="background: rgba(139, 92, 246, 0.1); padding: 1px 6px; border-radius: 4px; color: var(--accent-purple); font-weight: 600;">{{ status_after }}</span>
                                     </div>
                                 {% endif %}
+                            {% endif %}
+
+                            {% if log.action == 'INVENTORY_RETURN' and log.after and log.after.get('inventoryReturns') %}
+                            <div style="margin-top:8px;padding:8px 10px;background:rgba(245,158,11,.06);border:1px solid rgba(245,158,11,.25);border-radius:var(--radius-sm);font-size:.78rem;">
+                                {% for item in log.after.get('inventoryReturns') %}
+                                <div style="margin-top:4px;"><strong>{{ item.get('name', 'Artículo') }}</strong> · Cantidad: {{ item.get('quantityReturned', 0) }} · Almacén: {{ item.get('warehouseId', '') }} · Razón: {{ item.get('returnReason', '') }} · Condición: {{ item.get('returnCondition', '') }}{% if item.get('returnNotes') %} · {{ item.get('returnNotes') }}{% endif %}</div>
+                                {% endfor %}
+                            </div>
+                            {% endif %}
+
+                            {% if log.after and log.after.get('_changes') %}
+                            {% set changes = log.after.get('_changes') %}
+                            {% set item_changes = changes.get('items', {}) %}
+                            {% if item_changes.get('added') or item_changes.get('removed') or item_changes.get('modified') %}
+                            <div style="margin-top:8px;padding:8px 10px;background:rgba(59,130,246,.05);border:1px solid rgba(59,130,246,.18);border-radius:var(--radius-sm);font-size:.78rem;">
+                                <strong>Modificaciones en artículos</strong>
+                                {% if item_changes.get('added') %}<div style="color:#059669;margin-top:4px;">Agregados: {% for item in item_changes.get('added') %}{{ item.get('name', 'Artículo') }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+                                {% if item_changes.get('removed') %}<div style="color:#dc2626;margin-top:4px;">Eliminados: {% for item in item_changes.get('removed') %}{{ item.get('name', 'Artículo') }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+                                {% if item_changes.get('modified') %}<div style="color:#2563eb;margin-top:4px;">Modificados: {{ item_changes.get('modified')|length }} artículo(s)</div>{% endif %}
+                            </div>
+                            {% endif %}
                             {% endif %}
                             
                             {% if log.action in ['DGII_ACEPTADO', 'DGII_RECHAZADO'] and log.after and log.after.dgiiResponse %}
@@ -2312,10 +2344,71 @@ function closeDraftPaymentModal() {
                 </div>
             </div>
         </div>
-    {% endblock %}
+{% endblock %}
+
+{% block extra_scripts %}
+{{ super() }}
+<div id="credit-note-return-modal" class="modal-overlay" style="display:none;position:fixed;inset:0;z-index:3000;align-items:center;justify-content:center;background:rgba(15,23,42,.55);padding:20px;">
+  <div style="width:min(560px,100%);max-height:90vh;overflow:auto;background:var(--bg-card);border:1px solid var(--border-color);border-radius:var(--radius-md);padding:22px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+      <h3 style="margin:0;font-size:1rem;display:flex;align-items:center;gap:8px;color:#b45309;"><i class="fa-solid fa-box-open"></i> Devolución de mercancía</h3>
+      <button type="button" onclick="closeCreditNoteReturnModal()" style="border:0;background:none;color:var(--text-muted);font-size:1.1rem;cursor:pointer;"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    {% if invoice.stockReentered or invoice.stockReturnRegistered %}
+    <div style="font-size:.82rem;color:var(--accent-emerald);margin-bottom:12px;"><i class="fa-solid fa-circle-check"></i> La devolución ya fue registrada en inventario. Modo solo lectura.</div>
+    {% endif %}
+    <p style="font-size:.78rem;color:var(--text-secondary);margin:0 0 12px;">Registra aquí la mercancía que el cliente devolvió físicamente. Esto no modifica la nota de crédito ni sus impuestos.</p>
+    <form method="POST" action="{{ url_for('web_invoices.credit_note_return_to_inventory', invoice_id=invoice.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if request.args.get('confirm_return') == '1' %}<input type="hidden" name="forceReturn" value="1"><div style="padding:9px 10px;margin-bottom:10px;border-radius:6px;background:rgba(245,158,11,.12);color:#b45309;font-size:.78rem;">Ya existe una entrada manual similar. Si continúa, se registrará también la devolución vinculada a esta nota.</div>{% endif %}
+      <label style="display:block;font-size:.76rem;font-weight:700;margin-bottom:5px;">Almacén destino</label>
+      <select name="warehouseId" class="form-select" required style="width:100%;margin-bottom:12px;" {% if invoice.stockReentered or invoice.stockReturnRegistered %}disabled{% endif %}>
+        <option value="">Seleccione un almacén</option>
+        {% for warehouse in warehouses|default([]) %}
+        <option value="{{ warehouse.id }}" {% if warehouse.id == invoice.warehouseId %}selected{% endif %}>{{ warehouse.name }}</option>
+        {% endfor %}
+      </select>
+      {% for item in credit_note_return_items|default([]) %}
+      {% if item.type|default('Bien') == 'Bien' %}
+      {% set item_id = item.catalogId or item.itemId or item.id %}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--border-color);padding:9px 0;">
+        <div style="min-width:0;font-size:.8rem;"><strong>{{ item.name }}</strong><br><span style="color:var(--text-muted);">Máximo: {{ item.quantity }}</span></div>
+        <input type="number" name="quantity_{{ item_id }}" class="form-input" min="0" max="{{ item.quantity }}" step="1" value="{{ item.quantityReturned or 0 }}" style="width:92px;text-align:center;" {% if invoice.stockReentered or invoice.stockReturnRegistered %}disabled{% endif %}>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 8px;">
+        <select name="reason_{{ item_id }}" class="form-select" {% if invoice.stockReentered or invoice.stockReturnRegistered %}disabled{% endif %}>
+          <option value="">Razón de devolución</option>
+          <option value="defectuoso" {% if item.returnReason == 'defectuoso' %}selected{% endif %}>Producto defectuoso</option>
+          <option value="equivocado" {% if item.returnReason == 'equivocado' %}selected{% endif %}>Producto equivocado</option>
+          <option value="danado" {% if item.returnReason == 'danado' %}selected{% endif %}>Producto dañado</option>
+          <option value="no_corresponde" {% if item.returnReason == 'no_corresponde' %}selected{% endif %}>No corresponde al pedido</option>
+          <option value="exceso" {% if item.returnReason == 'exceso' %}selected{% endif %}>Exceso de mercancía</option>
+          <option value="vencido" {% if item.returnReason == 'vencido' %}selected{% endif %}>Producto vencido</option>
+          <option value="cambio_cliente" {% if item.returnReason == 'cambio_cliente' %}selected{% endif %}>Cambio solicitado por cliente</option>
+          <option value="otro" {% if item.returnReason == 'otro' %}selected{% endif %}>Otro</option>
+        </select>
+        <select name="condition_{{ item_id }}" class="form-select" {% if invoice.stockReentered or invoice.stockReturnRegistered %}disabled{% endif %}>
+          <option value="disponible" {% if not item.returnCondition or item.returnCondition == 'disponible' %}selected{% endif %}>Disponible para venta</option>
+          <option value="cuarentena" {% if item.returnCondition == 'cuarentena' %}selected{% endif %}>Cuarentena / revisión</option>
+          <option value="merma" {% if item.returnCondition == 'merma' %}selected{% endif %}>Merma / no vendible</option>
+        </select>
+      </div>
+      <input type="text" name="notes_{{ item_id }}" class="form-input" placeholder="Observación (obligatoria para Otro)" value="{{ item.returnNotes or '' }}" style="width:100%;margin-bottom:8px;" {% if invoice.stockReentered or invoice.stockReturnRegistered %}disabled{% endif %}>
+      {% endif %}
+      {% endfor %}
+      {% if not (invoice.stockReentered or invoice.stockReturnRegistered) %}
+      <button type="submit" class="btn btn-secondary" style="width:100%;margin-top:10px;border-color:#d97706;color:#b45309;display:inline-flex;align-items:center;justify-content:center;gap:8px;"><i class="fa-solid fa-boxes-stacked"></i> Registrar devolución en inventario</button>
+      {% endif %}
+    </form>
+  </div>
+</div>
+<script>
+function openCreditNoteReturnModal() { document.getElementById('credit-note-return-modal').style.display = 'flex'; }
+function closeCreditNoteReturnModal() { document.getElementById('credit-note-return-modal').style.display = 'none'; }
+document.getElementById('credit-note-return-modal')?.addEventListener('click', function(e) { if (e.target === this) closeCreditNoteReturnModal(); });
+</script>
 
 
-    {% block extra_scripts %}
     <script>
         function closePostEmissionPrintModal() {
             const modal = document.getElementById('post-emission-print-modal');

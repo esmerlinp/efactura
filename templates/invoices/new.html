@@ -206,7 +206,7 @@
             <td>
               <div style="position:relative;">
                 <input type="text" class="form-input item-catalog-search-input" value="{{ item.name }} ({{ item.code or 'S/C' }})" placeholder="Escriba nombre, código o código de barras…" autocomplete="off" style="padding-right:30px;">
-                <input type="hidden" class="item-catalog-id-hidden" name="items[{{ loop.index0 }}][catalog_id]" value="{{ item.code or '' }}">
+                <input type="hidden" class="item-catalog-id-hidden" name="items[{{ loop.index0 }}][catalog_id]" value="{{ item.catalogId or item.itemId or item.id or '' }}">
                 <input type="hidden" class="item-name-input" name="items[{{ loop.index0 }}][name]" value="{{ item.name }}">
                 <button type="button" class="btn-search-product" style="position:absolute;right:4px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-muted);cursor:pointer;padding:4px;"><i class="fa-solid fa-magnifying-glass" style="font-size:0.65rem;"></i></button>
               </div>

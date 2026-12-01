@@ -69,6 +69,45 @@ class AuditService:
     """Servicio de Auditoría Central para el sistema."""
 
     @classmethod
+    def document_snapshot(cls, document: dict = None) -> dict:
+        """Compacta un documento para mostrar cambios útiles sin guardar blobs."""
+        document = document or {}
+        item_fields = ("id", "catalogId", "itemId", "code", "name", "quantity", "price", "discountRate", "itbisRate", "subtotal", "total")
+        return {
+            key: document.get(key)
+            for key in (
+                "invoiceNumber", "ecfType", "status", "dgiiStatus", "clientId", "clientName",
+                "clientRNC", "paymentType", "paymentMethod", "subtotal", "totalITBIS", "total",
+                "netPayable", "totalPaid", "remainingBalance", "encf", "ncfModified", "documentType",
+            ) if key in document
+        } | {
+            "items": [{key: item.get(key) for key in item_fields if key in item} for item in document.get("items", [])]
+        }
+
+    @classmethod
+    def document_changes(cls, before: dict = None, after: dict = None) -> dict:
+        """Devuelve un resumen de campos y líneas que cambiaron."""
+        before = cls.document_snapshot(before)
+        after = cls.document_snapshot(after)
+        fields = {}
+        for key in set(before) | set(after):
+            if key == "items":
+                continue
+            if before.get(key) != after.get(key):
+                fields[key] = {"before": before.get(key), "after": after.get(key)}
+        old_items = {str(i.get("id") or i.get("catalogId") or i.get("code") or i.get("name")): i for i in before.get("items", [])}
+        new_items = {str(i.get("id") or i.get("catalogId") or i.get("code") or i.get("name")): i for i in after.get("items", [])}
+        item_changes = {"added": [], "removed": [], "modified": []}
+        for key in set(old_items) | set(new_items):
+            if key not in old_items:
+                item_changes["added"].append(new_items[key])
+            elif key not in new_items:
+                item_changes["removed"].append(old_items[key])
+            elif old_items[key] != new_items[key]:
+                item_changes["modified"].append({"before": old_items[key], "after": new_items[key]})
+        return {"fields": fields, "items": item_changes}
+
+    @classmethod
     def log(cls,
             owner_uid: str,
             action: str,
@@ -180,37 +219,48 @@ class AuditService:
         """
         if not firebase_initialized or not db_firestore:
             return []
-        cache = CacheService.get_cache()
-        key = CacheService.domain_key("audit", company_id or owner_uid, sandbox, "entity", entity_id)
-        cached = cache.get(key)
-        if cached is not None:
-            return cached
+
+    @classmethod
+    def get_document_logs(cls, owner_uid: str, document: dict, company_id=None, sandbox=True) -> list:
+        """Busca auditoría por ID interno y referencias históricas del documento."""
+        ids = {str(document.get("id") or "").strip()}
+        for key in ("invoiceNumber", "encf", "ncf", "invoiceId"):
+            value = str(document.get(key) or "").strip()
+            if value:
+                ids.add(value)
+        ids.discard("")
+        if not ids or not firebase_initialized or not db_firestore:
+            return []
         try:
-            docs = _company_coll(owner_uid=owner_uid, company_id=company_id, coll_name="audit_logs") \
-                                .where("entityId", "==", str(entity_id)) \
-                                .get()
+            collection = _company_coll(owner_uid=owner_uid, company_id=company_id, coll_name="audit_logs")
+            docs = collection.get() if collection is not None else []
             logs = []
+            seen = set()
             for doc in docs:
-                data = doc.to_dict()
+                data = doc.to_dict() or {}
+                searchable = {str(data.get("entityId") or "").strip()}
+                after = data.get("after") or {}
+                before = data.get("before") or {}
+                for snapshot in (before, after):
+                    for key in ("id", "invoiceNumber", "encf", "ncf", "invoiceId"):
+                        value = str(snapshot.get(key) or "").strip()
+                        if value:
+                            searchable.add(value)
+                if not ids.intersection(searchable) or doc.id in seen:
+                    continue
+                seen.add(doc.id)
                 logs.append({
-                    "id": data.get("id", doc.id),
-                    "action": data.get("action", ""),
-                    "module": data.get("module", ""),
-                    "entityId": data.get("entityId", ""),
-                    "entityLabel": data.get("entityLabel", ""),
-                    "performedBy": data.get("performedBy", ""),
-                    "performedByEmail": data.get("performedByEmail", ""),
-                    "timestamp": data.get("timestamp", ""),
-                    "isSandbox": data.get("isSandbox", True),
-                    "ipAddress": data.get("ipAddress", ""),
-                    "userAgent": data.get("userAgent", ""),
-                    "before": data.get("before"),
-                    "after": data.get("after")
+                    "id": data.get("id", doc.id), "action": data.get("action", ""),
+                    "module": data.get("module", ""), "entityId": data.get("entityId", ""),
+                    "entityLabel": data.get("entityLabel", ""), "performedBy": data.get("performedBy", ""),
+                    "performedByEmail": data.get("performedByEmail", ""), "timestamp": data.get("timestamp", ""),
+                    "isSandbox": data.get("isSandbox", True), "ipAddress": data.get("ipAddress", ""),
+                    "userAgent": data.get("userAgent", ""), "before": data.get("before"), "after": data.get("after"),
                 })
-            # Ordenar por timestamp descendente
-            logs.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
-            cache.set(key, logs, timeout=30)
+            logs.sort(key=lambda item: item.get("timestamp", ""), reverse=True)
             return logs
+        except Exception:
+            return []
         except Exception as e:
             import logging
             logging.exception(f"[AuditService] Error al obtener logs de entidad {entity_id}")
@@ -471,6 +521,11 @@ class AuditService:
             pass
 
         user = user_session or {}
+        if company_id is None:
+            try:
+                company_id = user.get("selected_company_id") or user.get("companyId")
+            except AttributeError:
+                pass
         return cls.log(
             owner_uid=owner_uid,
             action=action,

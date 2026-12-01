@@ -707,8 +707,8 @@ def _cached_invoices(owner_uid, sandbox, quotations_only, include_all, company_i
                     "branchId": data.get("branchId", "default-sucursal-principal"),
                     "projectId": data.get("projectId"),
                     "createdAt": serialize_field(data.get("createdAt")),
-                    "items": items,
-                    "pendingPaymentProof": data.get("pendingPaymentProof"),
+                         "items": items,
+                         "pendingPaymentProof": data.get("pendingPaymentProof"),
                     "isProfessional": data.get("isProfessional", False),
                     "professionalData": data.get("professionalData", {}),
                     "registeredBy": data.get("registeredBy", ""),
@@ -4012,6 +4012,8 @@ class DatabaseService:
                     for it in data.get("items", []):
                         items.append({
                             "id": it.get("id", ""),
+                            "catalogId": it.get("catalogId") or it.get("itemId") or it.get("id", ""),
+                            "itemId": it.get("itemId") or it.get("catalogId") or it.get("id", ""),
                             "code": it.get("code", ""),
                             "type": it.get("type", "Bien"),
                             "name": it.get("name", ""),
@@ -4023,6 +4025,15 @@ class DatabaseService:
                             "subtotal": float(it.get("subtotal", 0.0)),
                             "itbisAmount": float(it.get("itbisAmount", it.get("itbis_amount", 0.0))),
                             "total": float(it.get("total", 0.0)),
+                            "reingresoStock": bool(it.get("reingresoStock", False)),
+                            "originalInvoiceId": it.get("originalInvoiceId", ""),
+                            "originalLineId": it.get("originalLineId", ""),
+                            "warehouseId": it.get("warehouseId", ""),
+                            "quantityReturned": float(it.get("quantityReturned", 0.0) or 0.0),
+                            "originalCost": float(it.get("originalCost", 0.0) or 0.0),
+                            "returnReason": it.get("returnReason", ""),
+                            "returnCondition": it.get("returnCondition", "disponible"),
+                            "returnNotes": it.get("returnNotes", ""),
                             "codigoImpuesto": it.get("codigoImpuesto", ""),
                             "tasaImpuestoAdicional": float(it.get("tasaImpuestoAdicional", 0.0)),
                             "gradosAlcohol": float(it.get("gradosAlcohol", 0.0)),
@@ -4032,6 +4043,19 @@ class DatabaseService:
                             "isc_especifico_amount": float(it.get("isc_especifico_amount", it.get("iscEspecificoAmount", 0.0))),
                             "isc_advalorem_amount": float(it.get("isc_advalorem_amount", it.get("iscAdValoremAmount", 0.0))),
                             "otros_impuestos_amount": float(it.get("otros_impuestos_amount", it.get("otrosImpuestosAmount", 0.0)))
+                        })
+
+                    inventory_returns = []
+                    for ret in data.get("inventoryReturns", []) or []:
+                        inventory_returns.append({
+                            "itemId": ret.get("itemId", ""),
+                            "name": ret.get("name", ""),
+                            "code": ret.get("code", ""),
+                            "quantityReturned": float(ret.get("quantityReturned", 0.0) or 0.0),
+                            "warehouseId": ret.get("warehouseId", ""),
+                            "returnReason": ret.get("returnReason", ""),
+                            "returnCondition": ret.get("returnCondition", "disponible"),
+                            "returnNotes": ret.get("returnNotes", ""),
                         })
 
 
@@ -4166,8 +4190,9 @@ class DatabaseService:
                         "consolidatedInvoiceIds": data.get("consolidatedInvoiceIds", []),
                         "invoiceNumberConsolidado": data.get("invoiceNumberConsolidado", ""),
                         "encfConsolidado": data.get("encfConsolidado", ""),
-                        "items": items,
-                        "pendingPaymentProof": data.get("pendingPaymentProof"),
+                         "items": items,
+                         "inventoryReturns": inventory_returns,
+                         "pendingPaymentProof": data.get("pendingPaymentProof"),
                         "isProfessional": data.get("isProfessional", False),
                         "professionalData": data.get("professionalData", {}),
                         "registeredBy": data.get("registeredBy", ""),
@@ -4334,6 +4359,11 @@ class DatabaseService:
                 "isc_especifico_amount": float(item.get("isc_especifico_amount", item.get("iscEspecificoAmount", 0.0))),
                 "isc_advalorem_amount": float(item.get("isc_advalorem_amount", item.get("iscAdValoremAmount", 0.0))),
                 "otros_impuestos_amount": float(item.get("otros_impuestos_amount", item.get("otrosImpuestosAmount", 0.0))),
+                "catalogId": item.get("catalogId") or item.get("itemId") or item.get("id", ""),
+                "itemId": item.get("itemId") or item.get("catalogId") or item.get("id", ""),
+                "returnReason": item.get("returnReason", ""),
+                "returnCondition": item.get("returnCondition", "disponible"),
+                "returnNotes": item.get("returnNotes", ""),
                 "reingresoStock": _reingreso,
                 "originalInvoiceId": item.get("originalInvoiceId", ""),
                 "originalLineId": item.get("originalLineId", ""),
@@ -4461,16 +4491,8 @@ class DatabaseService:
             inv_dict["stockReduced"] = True
 
         # Caso 2: Nota de Crédito E34 -> Reingreso físico de mercancía devuelta (ENTRADA / DEVOLUCION_CLIENTE)
-        elif is_e34 and status in ["Emitida", "Cobrada", "Pagada", "Vencida"] and not inv_dict.get("stockReentered") and not existing_stock_reentered:
-            try:
-                CreditNoteInventoryService.process_credit_note_stock_reentry(
-                    owner_uid=owner_uid,
-                    company_id=company_id,
-                    credit_note_dict=inv_dict,
-                    sandbox=sandbox
-                )
-            except Exception as e:
-                print(f"⚠️ Error al procesar reingreso de inventario para Nota de Crédito {invoice_id}: {e}")
+        # Las devoluciones físicas de E34 se registran explícitamente desde el
+        # detalle de la nota, nunca como efecto secundario de guardar el documento.
 
         # Caso 3: Anulación de Factura o Nota de Crédito
         elif status == "Anulada":
@@ -5915,6 +5937,10 @@ class DatabaseService:
                         "reason": data.get("reason", "AJUSTE_MANUAL"),
                         "referenceId": data.get("referenceId", ""),
                         "referenceType": data.get("referenceType", ""),
+                        "source": data.get("source", ""),
+                        "sourceDocumentId": data.get("sourceDocumentId", ""),
+                        "sourceDocumentNumber": data.get("sourceDocumentNumber", ""),
+                        "originalInvoiceId": data.get("originalInvoiceId", ""),
                         "unitCost": float(data.get("unitCost", 0.0) or 0.0),
                         "totalValue": float(data.get("totalValue", 0.0) or 0.0),
                         "reversalTxId": data.get("reversalTxId", ""),

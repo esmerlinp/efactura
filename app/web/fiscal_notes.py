@@ -1,7 +1,7 @@
 import io
 import csv
 from datetime import datetime, timezone
-from flask import Blueprint, render_template, request, session, send_file
+from flask import Blueprint, render_template, request, session, send_file, redirect, url_for
 from app.services.db_service import DatabaseService
 from app.utils.decorators import require_permission
 from app.models.fiscal_document_type import by_code as _by_code
@@ -13,8 +13,13 @@ gate_blueprint_module(web_fiscal_notes_bp, 'e_cf', feature_name="Notas Fiscales 
 
 
 def _ecf_code(ecf_type: str) -> str | None:
+    value = str(ecf_type or '').strip().upper()
+    if 'E34' in value or 'NOTA DE CRÉDITO' in value or 'NOTA DE CREDITO' in value or value == '34':
+        return 'E34'
+    if 'E33' in value or 'NOTA DE DÉBITO' in value or 'NOTA DE DEBITO' in value or value == '33':
+        return 'E33'
     try:
-        return _by_code(ecf_type).code
+        return _by_code(value).code
     except KeyError:
         return None
 
@@ -51,8 +56,17 @@ def list_fiscal_notes():
     except ValueError:
         page = 1
 
-    invoices = DatabaseService.get_invoices(owner_uid, sandbox=sandbox, company_id=company_id)
-    credit_debit = [inv for inv in invoices if _ecf_code(inv.get('ecfType', '')) in ('E34', 'E33')]
+    invoices = DatabaseService.get_invoices(
+        owner_uid,
+        sandbox=sandbox,
+        company_id=company_id,
+        include_all=True,
+    )
+    credit_debit = [
+        inv for inv in invoices
+        if not inv.get('isDeleted')
+        and _ecf_code(inv.get('ecfType', '')) in ('E34', 'E33')
+    ]
     credit_debit.sort(key=lambda x: x.get('createdAt', ''), reverse=True)
 
     def _ncf_modified(inv):

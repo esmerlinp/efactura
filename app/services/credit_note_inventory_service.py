@@ -255,7 +255,13 @@ class CreditNoteInventoryService:
             item_type = it.get("type", "Bien")
             is_bien = (item_type == "Bien")
             reingreso = bool(it.get("reingresoStock", False)) and is_bien
-            item_id = it.get("id") or it.get("itemId", "")
+            item_id = it.get("catalogId") or it.get("itemId") or it.get("id", "")
+            if item_id not in catalog_map:
+                match = next((cit for cit in items_catalog if str(cit.get("code") or "").strip().lower() == str(it.get("code") or "").strip().lower() or str(cit.get("name") or "").strip().lower() == str(it.get("name") or "").strip().lower()), None)
+                if match:
+                    item_id = match.get("id")
+                    it["catalogId"] = item_id
+                    it["itemId"] = item_id
             qty_returned = float(it.get("quantityReturned", it.get("quantity", 0.0)))
 
             if not reingreso or qty_returned <= 0 or not item_id or item_id not in catalog_map:
@@ -299,6 +305,10 @@ class CreditNoteInventoryService:
                 "reason": InventoryTransactionService.REASON_DEVOLUCION_CLIENTE,
                 "referenceType": "CREDIT_NOTE",
                 "referenceId": credit_note_dict.get("invoiceNumber") or credit_note_id,
+                "source": "CREDIT_NOTE",
+                "sourceDocumentId": credit_note_id,
+                "sourceDocumentNumber": credit_note_dict.get("invoiceNumber", ""),
+                "originalInvoiceId": ref_invoice_id,
                 "idempotencyKey": idempotency_key,
                 "originWarehouseId": "",
                 "destinationWarehouseId": dest_wh,
@@ -311,6 +321,12 @@ class CreditNoteInventoryService:
                     "warehouseId": dest_wh,
                     "quantityReturned": qty_returned,
                     "originalCost": orig_cost,
+                    "returnReason": it.get("returnReason", ""),
+                    "returnCondition": it.get("returnCondition", "disponible"),
+                    "returnNotes": it.get("returnNotes", ""),
+                    "source": "CREDIT_NOTE",
+                    "sourceDocumentId": credit_note_id,
+                    "sourceDocumentNumber": credit_note_dict.get("invoiceNumber", ""),
                 }
             }
 
@@ -368,7 +384,7 @@ class CreditNoteInventoryService:
             if not it.get("reingresoStock") or it.get("type", "Bien") != "Bien":
                 continue
 
-            item_id = it.get("id") or it.get("itemId", "")
+            item_id = it.get("catalogId") or it.get("itemId") or it.get("id", "")
             if not item_id or item_id not in catalog_map:
                 continue
 
@@ -426,4 +442,3 @@ class CreditNoteInventoryService:
 
         credit_note_dict["stockReverted"] = True
         return reverted_txs
-

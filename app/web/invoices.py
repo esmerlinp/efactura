@@ -2636,6 +2636,10 @@ def _new_document_helper(invoice_id=None, is_quotation=False, document_type=None
                 
                 catalog_id = matched_cat_item["id"] if matched_cat_item else cat_id_input
                 item_code = matched_cat_item.get("code", "") if matched_cat_item else code_input
+                if not matched_cat_item and cat_id_input:
+                    # El ID del catálogo es la identidad canónica de la línea.
+                    # No convertirlo en SKU ni sustituirlo por el nombre.
+                    item_code = code_input
 
                 raw_itbis = request.form.get(f'items[{idx}][itbisRate]')
                 if raw_itbis is not None and str(raw_itbis).strip() != "":
@@ -2964,8 +2968,9 @@ def _new_document_helper(invoice_id=None, is_quotation=False, document_type=None
             entity_label=f"{label_prefix} {invoice_dict['invoiceNumber']} {verb} — Cliente: {client_name} (Total: RD$ {calcs['total']:,.2f})",
             user_session=session.get('user', {}),
             before=existing_invoice if existing_invoice else None,
-            after=invoice_dict,
+            after={**invoice_dict, "_changes": AuditService.document_changes(existing_invoice, invoice_dict) if existing_invoice else {}},
             sandbox=sandbox
+            ,company_id=company_id
         )
 
         if not existing_invoice and not is_preliminary:
@@ -3453,6 +3458,15 @@ import html
 from markupsafe import Markup
 import re
 
+def _history_timestamp(value):
+    """Normaliza timestamps históricos para ordenarlos cronológicamente."""
+    if not value:
+        return ""
+    text = str(value).strip()
+    if "T" not in text and len(text) >= 19 and text[10] == " ":
+        text = text[:10] + "T" + text[11:]
+    return text
+
 def format_mentions(content, users):
     if not content:
         return ""
@@ -3641,8 +3655,8 @@ def invoice_detail(invoice_id):
     # Obtener el historial de auditoría
     try:
         from app.services.audit_service import AuditService
-        history_logs = AuditService.get_entity_logs(
-            owner_uid, invoice_id, company_id=company_id, sandbox=sandbox
+        history_logs = AuditService.get_document_logs(
+            owner_uid, invoice, company_id=company_id, sandbox=sandbox
         )
 
         # Los eventos fiscales se guardan en sequence_logs, no en audit_logs.
@@ -3683,6 +3697,46 @@ def invoice_detail(invoice_id):
     except Exception as e:
         print(f"⚠️ Error al obtener logs de auditoría: {e}")
         history_logs = []
+
+    if invoice.get('inventoryReturns') and not any(log.get('action') == 'INVENTORY_RETURN' for log in history_logs):
+        history_logs.append({
+            'id': f'inventory-return:{invoice_id}',
+            'action': 'INVENTORY_RETURN',
+            'module': 'Facturas',
+            'entityId': invoice_id,
+            'entityLabel': f"Devolución de mercancía {invoice.get('invoiceNumber', invoice_id)}",
+            'performedBy': 'Sistema',
+            'performedByEmail': '',
+            'timestamp': invoice.get('createdAt') or invoice.get('date') or '',
+            'ipAddress': '',
+            'userAgent': '',
+            'before': {},
+            'after': {'inventoryReturns': invoice.get('inventoryReturns', []), 'source': 'CREDIT_NOTE'},
+        })
+        history_logs.sort(key=lambda log: log.get('timestamp', ''), reverse=True)
+
+    for log in history_logs:
+        log['timestamp'] = _history_timestamp(log.get('timestamp'))
+    history_logs.sort(key=lambda log: log.get('timestamp', ''), reverse=True)
+
+    if not any(log.get('action') == 'CREATE' for log in history_logs):
+        created_at = invoice.get('createdAt') or invoice.get('date') or ''
+        created_by = invoice.get('createdBy') or invoice.get('registeredBy') or 'Sistema'
+        history_logs.append({
+            'id': f'created-fallback:{invoice_id}',
+            'action': 'CREATE',
+            'module': 'Facturas',
+            'entityId': invoice_id,
+            'entityLabel': f"Documento creado: {invoice.get('invoiceNumber', invoice_id)}",
+            'performedBy': created_by,
+            'performedByEmail': '',
+            'timestamp': created_at,
+            'ipAddress': '',
+            'userAgent': '',
+            'before': {},
+            'after': {'invoiceNumber': invoice.get('invoiceNumber', ''), 'ecfType': invoice.get('ecfType', ''), 'items': invoice.get('items', [])},
+        })
+        history_logs.sort(key=lambda log: log.get('timestamp', ''), reverse=True)
         
     # Load taggable users
     taggable_users = []
@@ -3716,7 +3770,183 @@ def invoice_detail(invoice_id):
         invoice['quotationExpiryDate'] = expiry.get('expiry_date') or ''
 
     detail_page = 'proformas' if invoice.get('documentType') == 'proforma' else ('quotations' if invoice.get('isQuotation') else 'invoices')
-    return render_template('invoices/detail.html', active_page=detail_page, invoice=invoice, company=company, branch=branch, payments=payments, client_email=_get_client_email(owner_uid, invoice, sandbox=sandbox, company_id=company_id), comments=comments, taggable_users=taggable_users, format_mentions=format_mentions, history_logs=history_logs, bank_accounts=bank_accounts, projects=projects, show_print_options=request.args.get('show_print_options') == '1')
+    warehouses = DatabaseService.get_warehouses(owner_uid, company_id=company_id, sandbox=sandbox)
+    credit_note_return_items = []
+    if 'E34' in str(invoice.get('ecfType', '')) or str(invoice.get('ecfType', '')) in ('34', 'Nota de Crédito'):
+        from app.services.credit_note_inventory_service import CreditNoteInventoryService
+        original = CreditNoteInventoryService.get_reference_invoice(owner_uid, company_id, invoice, sandbox=sandbox)
+        if original:
+            note_keys = {
+                str(item.get('catalogId') or item.get('itemId') or item.get('id') or item.get('code') or '').strip()
+                for item in invoice.get('items', [])
+            }
+            registered_returns = invoice.get('inventoryReturns', []) or []
+            registered_keys = {str(item.get('itemId') or '').strip() for item in registered_returns}
+            for original_item in original.get('items', []):
+                key = str(original_item.get('catalogId') or original_item.get('itemId') or original_item.get('id') or original_item.get('code') or '').strip()
+                if key and key not in note_keys and key not in registered_keys:
+                    credit_note_return_items.append(original_item)
+    return render_template('invoices/detail.html', active_page=detail_page, invoice=invoice, company=company, branch=branch, payments=payments, client_email=_get_client_email(owner_uid, invoice, sandbox=sandbox, company_id=company_id), comments=comments, taggable_users=taggable_users, format_mentions=format_mentions, history_logs=history_logs, bank_accounts=bank_accounts, projects=projects, warehouses=warehouses, credit_note_return_items=credit_note_return_items, show_print_options=request.args.get('show_print_options') == '1')
+
+
+@web_invoices_bp.route('/invoices/<invoice_id>/credit-note-return', methods=['POST'])
+def credit_note_return_to_inventory(invoice_id):
+    """Registra explícitamente la devolución física de una E34 al inventario."""
+    if 'user' not in session:
+        return redirect(url_for('web_auth.login'))
+    if not check_permission('canInvoice'):
+        return render_template('auth/restricted.html', feature_name="Devolución de mercancía", required_permission="canInvoice"), 403
+
+    owner_uid = session['user']['ownerUID']
+    company_id = session.get('selected_company_id')
+    sandbox = session.get('is_sandbox_mode', True)
+    invoice = DatabaseService.get_invoice(owner_uid, invoice_id, company_id=company_id, sandbox=sandbox)
+    if not invoice:
+        flash('Nota de crédito no encontrada.', 'error')
+        return redirect(url_for('web_invoices.list_invoices'))
+
+    from app.services.credit_note_inventory_service import CreditNoteInventoryService
+    if not CreditNoteInventoryService.is_credit_note_e34(invoice):
+        flash('La devolución de mercancía solo aplica a notas de crédito E34.', 'error')
+        return redirect(url_for('web_invoices.invoice_detail', invoice_id=invoice_id))
+    if invoice.get('status') == 'Anulada' or invoice.get('dgiiStatus') in ('REJECTED', 'RECHAZADO'):
+        flash('No se puede registrar una devolución para una nota anulada o rechazada.', 'error')
+        return redirect(url_for('web_invoices.invoice_detail', invoice_id=invoice_id))
+    if not CreditNoteInventoryService._is_fiscally_accepted(invoice):
+        flash('La devolución solo puede registrarse cuando la nota haya sido aceptada por DGII.', 'error')
+        return redirect(url_for('web_invoices.invoice_detail', invoice_id=invoice_id))
+
+    original = CreditNoteInventoryService.get_reference_invoice(
+        owner_uid, company_id, invoice, sandbox=sandbox
+    )
+    return_items = []
+    if original:
+        note_keys = {
+            str(item.get('catalogId') or item.get('itemId') or item.get('id') or item.get('code') or '').strip()
+            for item in invoice.get('items', [])
+        }
+        registered_returns = invoice.get('inventoryReturns', []) or []
+        registered_keys = {str(item.get('itemId') or '').strip() for item in registered_returns}
+        return_items = [
+            item for item in original.get('items', [])
+            if str(item.get('catalogId') or item.get('itemId') or item.get('id') or item.get('code') or '').strip()
+            not in note_keys and str(item.get('catalogId') or item.get('itemId') or item.get('id') or item.get('code') or '').strip() not in registered_keys
+        ]
+
+    warehouse_id = (request.form.get('warehouseId') or '').strip()
+    warehouses = DatabaseService.get_warehouses(owner_uid, company_id=company_id, sandbox=sandbox) or []
+    valid_warehouses = {str(w.get('id')) for w in warehouses}
+    if warehouse_id not in valid_warehouses:
+        flash('Seleccione un almacén válido para recibir la mercancía.', 'error')
+        return redirect(url_for('web_invoices.invoice_detail', invoice_id=invoice_id))
+
+    selected = {}
+    allowed_reasons = {'defectuoso', 'equivocado', 'danado', 'no_corresponde', 'exceso', 'vencido', 'cambio_cliente', 'otro'}
+    allowed_conditions = {'disponible', 'cuarentena', 'merma'}
+    process_items = []
+    for item in return_items:
+        item_id = str(item.get('catalogId') or item.get('itemId') or item.get('id') or '')
+        if not item_id or item.get('type', 'Bien') != 'Bien':
+            continue
+        try:
+            quantity = float(request.form.get(f'quantity_{item_id}', '0') or 0)
+        except (TypeError, ValueError):
+            quantity = 0.0
+        max_quantity = float(item.get('quantity', 0) or 0)
+        if quantity < 0 or quantity > max_quantity + 0.0001:
+            flash(f'La cantidad a devolver de {item.get("name", "el artículo")} no es válida.', 'error')
+            return redirect(url_for('web_invoices.invoice_detail', invoice_id=invoice_id))
+        if quantity > 0:
+            reason = (request.form.get(f'reason_{item_id}') or '').strip()
+            condition = (request.form.get(f'condition_{item_id}') or 'disponible').strip()
+            notes = (request.form.get(f'notes_{item_id}') or '').strip()
+            if reason not in allowed_reasons or condition not in allowed_conditions or (reason == 'otro' and not notes):
+                flash(f'Complete la razón, condición y detalle requerido de {item.get("name", "el artículo")}.', 'error')
+                return redirect(url_for('web_invoices.invoice_detail', invoice_id=invoice_id))
+            selected[item_id] = {'quantity': quantity, 'reason': reason, 'condition': condition, 'notes': notes}
+
+    if not selected:
+        flash('Seleccione al menos un artículo y una cantidad a devolver.', 'error')
+        return redirect(url_for('web_invoices.invoice_detail', invoice_id=invoice_id))
+
+    for item in return_items:
+        item_id = str(item.get('catalogId') or item.get('itemId') or item.get('id') or '')
+        return_data = selected.get(item_id)
+        item['reingresoStock'] = bool(return_data)
+        item['quantityReturned'] = return_data['quantity'] if return_data else 0.0
+        if item['reingresoStock']:
+            item['warehouseId'] = warehouse_id
+            item['returnReason'] = return_data['reason']
+            item['returnCondition'] = return_data['condition']
+            item['returnNotes'] = return_data['notes']
+            process_items.append(item)
+    if process_items:
+        inventory_returns = invoice.get('inventoryReturns', []) or []
+        catalog = DatabaseService.get_items(owner_uid, company_id=company_id, sandbox=sandbox) or []
+        by_code = {str(item.get('code') or '').strip().lower(): item for item in catalog if item.get('code')}
+        by_name = {str(item.get('name') or '').strip().lower(): item for item in catalog if item.get('name')}
+        by_id = {str(item.get('id')): item for item in catalog if item.get('id')}
+        for item in process_items:
+            catalog_item = by_id.get(str(item.get('catalogId') or item.get('itemId') or item.get('id') or ''))
+            if not catalog_item:
+                catalog_item = by_code.get(str(item.get('code') or '').strip().lower()) or by_name.get(str(item.get('name') or '').strip().lower())
+            if not catalog_item:
+                continue
+            canonical_id = str(catalog_item.get('id'))
+            item['catalogId'] = canonical_id
+            item['itemId'] = canonical_id
+            item['id'] = canonical_id
+            inventory_returns.append({
+                'itemId': canonical_id,
+                'name': item.get('name', ''),
+                'code': item.get('code', ''),
+                'quantityReturned': item.get('quantityReturned', 0),
+                'warehouseId': item.get('warehouseId', warehouse_id),
+                'returnReason': item.get('returnReason', ''),
+                'returnCondition': item.get('returnCondition', 'disponible'),
+                'returnNotes': item.get('returnNotes', ''),
+            })
+        invoice['inventoryReturns'] = inventory_returns
+        from app.services.audit_service import AuditService, MODULE_FACTURAS
+        AuditService.log_from_request(
+            owner_uid=owner_uid,
+            action="INVENTORY_RETURN",
+            module=MODULE_FACTURAS,
+            entity_id=invoice_id,
+            entity_label=f"Devolución de mercancía {invoice.get('invoiceNumber', invoice_id)}",
+            user_session=session.get('user', {}),
+            before=None,
+            after={"inventoryReturns": process_items, "source": "CREDIT_NOTE"},
+            sandbox=sandbox,
+            company_id=company_id,
+        )
+    invoice['warehouseId'] = warehouse_id
+    invoice['id'] = invoice_id
+
+    process_invoice = dict(invoice)
+    if process_items:
+        process_invoice['items'] = process_items
+
+    transactions = CreditNoteInventoryService.process_credit_note_stock_reentry(
+        owner_uid=owner_uid,
+        company_id=company_id,
+        credit_note_dict=process_invoice,
+        sandbox=sandbox,
+        default_warehouse_id=warehouse_id,
+    )
+    if not transactions:
+        if not return_items:
+            message = 'No se encontraron artículos removidos entre la factura original y esta nota de crédito.'
+        elif not any(item.get('reingresoStock') for item in return_items):
+            message = 'No se seleccionó una cantidad válida para ningún artículo.'
+        else:
+            message = 'No se pudo crear el movimiento. Verifique que el artículo exista en el catálogo y que el almacén sea válido.'
+        flash(message, 'error')
+    else:
+        invoice['stockReturnRegistered'] = True
+        DatabaseService.save_invoice(owner_uid, invoice_id, invoice, company_id=company_id, sandbox=sandbox)
+        flash('Devolución de mercancía registrada en inventario.', 'success')
+    return redirect(url_for('web_invoices.invoice_detail', invoice_id=invoice_id))
 
 @web_invoices_bp.route('/invoices/<invoice_id>/comments/new', methods=['POST'])
 def add_invoice_comment(invoice_id):
@@ -5760,7 +5990,7 @@ def send_quotation_to_client(invoice_id):
         try:
             updated_invoice = DatabaseService.get_invoice(owner_uid, invoice_id, company_id=company_id, sandbox=sandbox)
             from app.services.audit_service import AuditService, MODULE_FACTURAS
-            AuditService.log_from_request(owner_uid=owner_uid, action="SEND_EMAIL", module=MODULE_FACTURAS, entity_id=invoice_id, entity_label=f"Cotización enviada al correo {recipient_email} para aprobación", user_session=session.get('user', {}), before=before_invoice, after=updated_invoice, sandbox=sandbox)
+            AuditService.log_from_request(owner_uid=owner_uid, action="SEND_EMAIL", module=MODULE_FACTURAS, entity_id=invoice_id, entity_label=f"Cotización enviada al correo {recipient_email} para aprobación", user_session=session.get('user', {}), before=before_invoice, after=updated_invoice, sandbox=sandbox, company_id=company_id)
         except Exception as ae:
             print(f"⚠️ Error al registrar auditoría de envío de correo: {ae}")
 
@@ -5843,7 +6073,7 @@ def send_quotation_to_client(invoice_id):
         
         try:
             from app.services.audit_service import AuditService, MODULE_FACTURAS
-            AuditService.log_from_request(owner_uid=owner_uid, action="SEND_EMAIL", module=MODULE_FACTURAS, entity_id=invoice_id, entity_label=f"Cotización enviada por PDF al correo {recipient_email}", user_session=session.get('user', {}), before=invoice, after=invoice, sandbox=sandbox)
+            AuditService.log_from_request(owner_uid=owner_uid, action="SEND_EMAIL", module=MODULE_FACTURAS, entity_id=invoice_id, entity_label=f"Cotización enviada por PDF al correo {recipient_email}", user_session=session.get('user', {}), before=invoice, after=invoice, sandbox=sandbox, company_id=company_id)
         except Exception as ae:
             print(f"⚠️ Error al registrar auditoría de envío de cotización PDF: {ae}")
         
