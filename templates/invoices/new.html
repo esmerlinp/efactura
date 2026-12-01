@@ -88,12 +88,17 @@
     <span style="font-family:monospace;font-size:0.85rem;color:var(--accent-purple);font-weight:700;">{{ invoice.encf }}</span>
     {% endif %}
     {% if active_page not in ('quotations', 'proformas') %}
-<select id="ecf-type-select" name="{% if is_referencing %}ecfTypeDisabled{% else %}ecfType{% endif %}" class="form-select" style="max-width:220px;" {% if is_referencing %}disabled style="opacity:0.75;"{% endif %}>
+     <select id="ecf-type-select" name="{% if is_referencing %}ecfTypeDisabled{% else %}ecfType{% endif %}" class="form-select" style="max-width:220px;{% if is_referencing %}display:none;{% endif %}" {% if is_referencing %}disabled{% endif %}>
   {% for t in ecf_types %}
   <option value="{{ t.label_with_code }}" data-code="{{ t.code }}" {% if invoice and (invoice.ecfType == t.label_with_code or invoice.ecfType == t.code) %}selected{% endif %}>{{ t.code }} — {{ t.short_label }}</option>
   {% endfor %}
 </select>
-    {% if is_referencing %}<input type="hidden" name="ecfType" value="{{ invoice.ecfType }}">{% endif %}
+     {% if is_referencing %}
+     <input type="hidden" name="ecfType" value="{{ invoice.ecfType }}">
+     <span id="referenced-ecf-type-label" class="badge" style="display:inline-flex;align-items:center;gap:5px;background:rgba(124,58,237,0.1);color:var(--accent-purple);font-weight:700;">
+       {% if invoice.ecfType and (invoice.ecfType == 'E34' or 'E34' in invoice.ecfType or 'Nota de Crédito' in invoice.ecfType) %}E34 — Nota de Crédito{% else %}E33 — Nota de Débito{% endif %}
+     </span>
+     {% endif %}
     <div id="e45-rnc-warning" style="display:none;margin-top:8px;padding:8px 12px;font-size:0.78rem;background:rgba(251,191,36,0.12);border:1px solid #f59e0b;border-radius:var(--radius-sm);color:#d97706;">
         <i class="fa-solid fa-circle-info"></i>
         <span>E45 — Comprobante Gubernamental. El RNC del cliente debería comenzar con <strong>4</strong> (entidad del Estado). Verifique antes de emitir.</span>
@@ -561,12 +566,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const agreementDetailsFields = document.getElementById('agreement-details-fields');
     const ecfTypeSelect = document.getElementById('ecf-type-select');
     const referenceInfoGroup = document.getElementById('reference-info-group');
-    const clientWarning = document.getElementById('client-warning');
-    const isReferencing = {{ 'true' if is_referencing else 'false' }};
+     const clientWarning = document.getElementById('client-warning');
+     const isReferencing = {{ 'true' if is_referencing else 'false' }};
 
-    function handlePaymentTypeChange() {
-        if (!paymentTypeSelect) return;
-        const isCredit = paymentTypeSelect.value === 'Crédito';
+     function isCreditNote() {
+         const visibleType = ecfTypeSelect?.value || '';
+         const hiddenType = document.querySelector('input[name="ecfType"]')?.value || '';
+         const type = `${visibleType} ${hiddenType}`;
+         return type.includes('E34') || type.includes('Nota de Crédito');
+     }
+
+      function handlePaymentTypeChange() {
+          if (!paymentTypeSelect) return;
+          const isCredit = paymentTypeSelect.value === 'Crédito';
         if (isCredit) {
             if (paymentAgreementGroup) paymentAgreementGroup.style.display = 'flex';
             if (dueDateInput) { const today = new Date().toISOString().split('T')[0]; if (dueDateInput.value <= today) { const d = new Date(); d.setDate(d.getDate()+30); dueDateInput.value = d.toISOString().split('T')[0]; } }
@@ -576,13 +588,13 @@ document.addEventListener('DOMContentLoaded', () => {
             if (agreementDetailsFields) agreementDetailsFields.style.display = 'none';
         }
          if (submitCobrarBtn) submitCobrarBtn.setAttribute('value','emitir_credito');
-         if (emitAndChargeBtn) emitAndChargeBtn.style.display = isCredit ? 'none' : 'inline-flex';
+         if (emitAndChargeBtn) emitAndChargeBtn.style.display = isCredit || isCreditNote() ? 'none' : 'inline-flex';
     }
     function handleAgreementToggle() { if (!agreementEnabledSelect || !agreementDetailsFields) return; agreementDetailsFields.style.display = agreementEnabledSelect.value === 'true' ? 'flex' : 'none'; }
     if (paymentTypeSelect) { paymentTypeSelect.addEventListener('change', handlePaymentTypeChange); handlePaymentTypeChange(); }
     if (agreementEnabledSelect) { agreementEnabledSelect.addEventListener('change', handleAgreementToggle); handleAgreementToggle(); }
 
-    function handleEcfTypeChange() {
+     function handleEcfTypeChange() {
         if (!ecfTypeSelect || !referenceInfoGroup) return;
         let val = ecfTypeSelect.value;
         let isNote = val === 'Nota de Débito (E33)' || val === 'Nota de Crédito (E34)';
@@ -593,8 +605,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (isNote) { referenceInfoGroup.style.display = 'block'; document.getElementById('ref-ncf-modified')?.setAttribute('required','true'); document.getElementById('ref-ncf-modified-date')?.setAttribute('required','true'); document.getElementById('ref-reason-modification')?.setAttribute('required','true'); const nb = document.getElementById('note-helper-banner'); if (nb) { nb.style.display = 'block'; let bannerType = val; if (isReferencing && !bannerType.includes('Nota de')) { const he = document.querySelector('input[name="ecfType"]'); bannerType = he ? he.value : val; } if (bannerType === 'E34' || bannerType.includes('Nota de Crédito')) { nb.style.borderColor = 'var(--accent-red)'; document.getElementById('note-banner-icon').className = 'fa-solid fa-file-circle-minus'; document.getElementById('note-banner-title').innerText = 'E34 - Nota de Crédito'; document.getElementById('note-banner-text').innerText = 'Resta, anula o aplica devolución a un comprobante previo.'; } else { nb.style.borderColor = 'var(--accent-purple)'; document.getElementById('note-banner-icon').className = 'fa-solid fa-file-circle-plus'; document.getElementById('note-banner-title').innerText = 'E33 - Nota de Débito'; document.getElementById('note-banner-text').innerText = 'Incrementa el valor de un comprobante previo.'; } } }
         else { referenceInfoGroup.style.display = 'none'; document.getElementById('ref-ncf-modified')?.removeAttribute('required'); document.getElementById('ref-ncf-modified-date')?.removeAttribute('required'); document.getElementById('ref-reason-modification')?.removeAttribute('required'); const nb = document.getElementById('note-helper-banner'); if (nb) nb.style.display = 'none'; }
-        updateE45RncWarning();
-    }
+         updateE45RncWarning();
+         handlePaymentTypeChange();
+     }
     if (ecfTypeSelect) { ecfTypeSelect.addEventListener('change', handleEcfTypeChange); handleEcfTypeChange(); }
 
     function updateE45RncWarning() {
@@ -858,6 +871,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     function closeEmitChargeModal() { if (emitChargeModal) emitChargeModal.style.display = 'none'; }
     emitAndChargeBtn?.addEventListener('click', async (e) => {
+        if (isCreditNote()) return;
         updateE32BuyerWarning();
         if (!invoiceForm.checkValidity()) { invoiceForm.reportValidity(); return; }
         const rows = document.querySelectorAll('#invoice-items-body .item-row');
@@ -987,9 +1001,21 @@ function updateCollapsePreview(t) { const h = t.closest('.collapse-field').query
 document.addEventListener('DOMContentLoaded', function() { document.querySelectorAll('#additional-info-container .collapse-field').forEach(function(el) { const t = el.querySelector('textarea'); if (t && t.value.trim()) { const h = el.querySelector('.collapse-field-header'); if (h) toggleCollapseField(h); } }); });
 
 // Menú 3 puntos
-document.addEventListener('click', function(e) { if (!e.target.closest('.row-menu-btn')) document.querySelectorAll('.row-menu-dropdown.show').forEach(d => d.classList.remove('show')); });
+document.addEventListener('click', function(e) {
+    if (!e.target.closest('.row-menu-btn') && !e.target.closest('.row-menu-dropdown')) {
+        document.querySelectorAll('.row-menu-dropdown.show').forEach(function(d) {
+            if (!d) return;
+            d.classList.remove('show', 'row-menu-floating');
+            if (d.dataset.menuParent) {
+                document.getElementById(d.dataset.menuParent)?.appendChild(d);
+                delete d.dataset.menuParent;
+            }
+        });
+    }
+});
 function toggleRowMenu(b) {
     var d = b.nextElementSibling;
+    if (!b || !d) return;
     var isOpen = d.classList.contains('show') && d.classList.contains('row-menu-floating');
     document.querySelectorAll('.row-menu-dropdown.show').forEach(function(x) {
         x.classList.remove('show', 'row-menu-floating');
@@ -1018,7 +1044,28 @@ window.addEventListener('scroll', function() {
         delete d.dataset.menuParent;
     });
 }, true);
-function removeRowFromMenu(b) { var r = b.closest('.item-row'); if (r) { r.remove(); if (typeof realignRowIndexes === 'function') realignRowIndexes(); if (typeof recalculateTotals === 'function') recalculateTotals(); } }
+function removeRowFromMenu(b) {
+    var d = b?.closest('.row-menu-dropdown');
+    var r = b?.closest('.item-row');
+
+    if (!r && d?.dataset.menuParent) {
+        var parent = document.getElementById(d.dataset.menuParent);
+        r = parent?.closest('.item-row');
+    }
+
+    if (d) {
+        d.classList.remove('show', 'row-menu-floating');
+        if (d.dataset.menuParent) {
+            document.getElementById(d.dataset.menuParent)?.appendChild(d);
+            delete d.dataset.menuParent;
+        }
+    }
+
+    if (!r) return;
+    r.remove();
+    if (typeof realignRowIndexes === 'function') realignRowIndexes();
+    if (typeof recalculateTotals === 'function') recalculateTotals();
+}
 
 // CC y PL
 function openInvoiceCostCenterModal() { document.getElementById('icc-name').value = ''; document.getElementById('icc-code').value = ''; document.getElementById('icc-description').value = ''; document.getElementById('icc-error').style.display = 'none'; document.getElementById('invoice-cc-modal').style.display = 'flex'; setTimeout(() => document.getElementById('icc-name').focus(), 100); }
