@@ -268,7 +268,7 @@ static/css/
 ├── _components.css      # ALL components: modal, btn, form, table, tabs, breadcrumbs, dropdowns
 ├── _dashboard.css       # Dashboard: KPI cards, widgets, sparklines
 ├── style_moderno.css    # Moderno theme (imports _tokens.css)
-├── style_alegra.css     # Alegra theme (imports _tokens.css)
+├── style_smile.css      # Smile theme (imports _tokens.css)
 ├── style_clasico.css    # Clasico theme (imports _tokens.css)
 ├── style_landing.css    # Marketing pages (separate)
 └── chatbot.css          # Chatbot widget (separate)

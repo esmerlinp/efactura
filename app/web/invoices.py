@@ -158,6 +158,69 @@ def _is_credit_debit_note(ecf_type: str) -> bool:
         return False
 
 
+def _related_fiscal_notes(invoice, all_invoices):
+    """Resume las notas E33/E34 relacionadas con una factura original."""
+    invoice_id = str(invoice.get("id", ""))
+    original_encf = str(invoice.get("encf", "") or "").strip()
+    excluded_statuses = {"Borrador", "Anulada", "Rechazada", "Rechazado DGII"}
+    related = []
+
+    for candidate in all_invoices or []:
+        if str(candidate.get("id", "")) == invoice_id or candidate.get("isDeleted"):
+            continue
+        ecf_type = str(candidate.get("ecfType", ""))
+        if not _is_credit_debit_note(ecf_type):
+            continue
+
+        reference = candidate.get("informationReference") or {}
+        reference_id = str(candidate.get("referenceInvoiceId", "") or "")
+        reference_encf = str(
+            reference.get("ncfModified")
+            or candidate.get("ncfModified", "")
+            or ""
+        ).strip()
+        if reference_id != invoice_id and (not original_encf or reference_encf != original_encf):
+            continue
+
+        try:
+            amount = float(candidate.get("netPayable", candidate.get("total", 0)) or 0)
+        except (TypeError, ValueError):
+            amount = 0.0
+        note = dict(candidate)
+        note["_note_amount"] = amount
+        note["_note_code"] = "E34" if "E34" in ecf_type or ecf_type == "34" else "E33"
+        note["_note_active"] = note.get("status") not in excluded_statuses
+        related.append(note)
+
+    related.sort(
+        key=lambda note: str(note.get("date") or note.get("createdAt") or ""),
+        reverse=True,
+    )
+    total_credited = round(
+        sum(note["_note_amount"] for note in related if note["_note_code"] == "E34" and note["_note_active"]),
+        2,
+    )
+    total_debited = round(
+        sum(note["_note_amount"] for note in related if note["_note_code"] == "E33" and note["_note_active"]),
+        2,
+    )
+    try:
+        original_total = float(invoice.get("netPayable", invoice.get("total", 0)) or 0)
+    except (TypeError, ValueError):
+        original_total = 0.0
+    remaining_credit = round(max(original_total - total_credited, 0.0), 2)
+
+    return {
+        "related_notes": related,
+        "credit_notes": [note for note in related if note["_note_code"] == "E34"],
+        "debit_notes": [note for note in related if note["_note_code"] == "E33"],
+        "total_credited": total_credited,
+        "total_debited": total_debited,
+        "remaining_credit": remaining_credit,
+        "fully_credited": remaining_credit <= 0.01,
+    }
+
+
 def _is_consumo(ecf_type: str) -> bool:
     """Detecta si un ecfType corresponde a una factura de consumo (E32)."""
     try:
@@ -3783,6 +3846,10 @@ def invoice_detail(invoice_id):
         else 'invoices'
     )
     warehouses = DatabaseService.get_warehouses(owner_uid, company_id=company_id, sandbox=sandbox)
+    note_summary = _related_fiscal_notes(
+        invoice,
+        DatabaseService.get_invoices(owner_uid, sandbox=sandbox, company_id=company_id, include_all=True),
+    )
     credit_note_return_items = []
     if 'E34' in str(invoice.get('ecfType', '')) or str(invoice.get('ecfType', '')) in ('34', 'Nota de Crédito'):
         from app.services.credit_note_inventory_service import CreditNoteInventoryService
@@ -3798,7 +3865,7 @@ def invoice_detail(invoice_id):
                 key = str(original_item.get('catalogId') or original_item.get('itemId') or original_item.get('id') or original_item.get('code') or '').strip()
                 if key and key not in note_keys and key not in registered_keys:
                     credit_note_return_items.append(original_item)
-    return render_template('invoices/detail.html', active_page=detail_page, invoice=invoice, company=company, branch=branch, payments=payments, client_email=_get_client_email(owner_uid, invoice, sandbox=sandbox, company_id=company_id), comments=comments, taggable_users=taggable_users, format_mentions=format_mentions, history_logs=history_logs, bank_accounts=bank_accounts, projects=projects, warehouses=warehouses, credit_note_return_items=credit_note_return_items, show_print_options=request.args.get('show_print_options') == '1')
+    return render_template('invoices/detail.html', active_page=detail_page, invoice=invoice, company=company, branch=branch, payments=payments, client_email=_get_client_email(owner_uid, invoice, sandbox=sandbox, company_id=company_id), comments=comments, taggable_users=taggable_users, format_mentions=format_mentions, history_logs=history_logs, bank_accounts=bank_accounts, projects=projects, warehouses=warehouses, credit_note_return_items=credit_note_return_items, show_print_options=request.args.get('show_print_options') == '1', **note_summary)
 
 
 @web_invoices_bp.route('/invoices/<invoice_id>/credit-note-return', methods=['POST'])

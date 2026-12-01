@@ -1510,14 +1510,46 @@
             {% endif %}
 
              {% set is_note = 'Nota de' in (invoice.ecfType | ecf_label) %}
+             {% if related_notes %}
+             <div class="document-card-sheet" style="margin-top:12px;padding:14px;border:1px solid var(--border-color);border-radius:var(--radius-sm);">
+                 <h4 style="margin:0 0 10px;font-size:.9rem;color:var(--text-primary);">Notas relacionadas</h4>
+                 <div style="font-size:.78rem;color:var(--text-secondary);margin-bottom:10px;">
+                     Acreditado: <strong>RD$ {{ '{:,.2f}'.format(total_credited) }}</strong>
+                     · Saldo disponible: <strong>RD$ {{ '{:,.2f}'.format(remaining_credit) }}</strong>
+                     {% if total_debited > 0 %} · Débitos: <strong>RD$ {{ '{:,.2f}'.format(total_debited) }}</strong>{% endif %}
+                 </div>
+                 <div style="display:grid;gap:7px;">
+                     {% for note in related_notes %}
+                     <a href="{{ url_for('web_invoices.invoice_detail', invoice_id=note.id) }}" style="display:flex;justify-content:space-between;gap:10px;align-items:center;color:var(--text-primary);text-decoration:none;border-top:1px solid var(--border-color);padding-top:7px;">
+                         <span>
+                             <strong>{{ note._note_code }}</strong> {{ note.invoiceNumber or note.id }}
+                             {% if note.encf %}<small style="display:block;color:var(--text-muted);">{{ note.encf }}</small>{% endif %}
+                         </span>
+                         <span style="text-align:right;white-space:nowrap;">
+                             RD$ {{ '{:,.2f}'.format(note._note_amount) }}
+                             <small style="display:block;color:var(--text-muted);">{{ note.status or 'Sin estado' }}</small>
+                         </span>
+                     </a>
+                     {% endfor %}
+                 </div>
+             </div>
+             {% endif %}
              {% if not invoice.isQuotation and invoice.encf and not is_note and invoice.status != 'Rechazado DGII' %}
-            <!-- Notas de Crédito / Débito (Ley 32-23) -->
-            <a href="{{ url_for('web_invoices.new_invoice_route') }}?reference_invoice_id={{ invoice.id }}&note_type=E34"
-                class="btn btn-secondary"
-                style="width: 100%; border-color: var(--accent-red); color: var(--accent-red); display: inline-flex; align-items: center; justify-content: center; gap: 8px;">
-                <i class="fa-solid fa-file-circle-minus"></i>
-                <span>Emitir Nota de Crédito (E34)</span>
-            </a>
+             <!-- Notas de Crédito / Débito (Ley 32-23) -->
+             {% if fully_credited %}
+             <button type="button" class="btn btn-secondary" disabled title="La factura ya está totalmente acreditada."
+                 style="width: 100%; opacity:.55; cursor:not-allowed; display: inline-flex; align-items: center; justify-content: center; gap: 8px;">
+                 <i class="fa-solid fa-file-circle-minus"></i>
+                 <span>Nota de Crédito (E34) agotada</span>
+             </button>
+             {% else %}
+             <a href="{{ url_for('web_invoices.new_invoice_route') }}?reference_invoice_id={{ invoice.id }}&note_type=E34"
+                 class="btn btn-secondary"
+                 style="width: 100%; border-color: var(--accent-red); color: var(--accent-red); display: inline-flex; align-items: center; justify-content: center; gap: 8px;">
+                 <i class="fa-solid fa-file-circle-minus"></i>
+                 <span>Emitir Nota de Crédito (E34)</span>
+             </a>
+             {% endif %}
             <a href="{{ url_for('web_invoices.new_invoice_route') }}?reference_invoice_id={{ invoice.id }}&note_type=E33"
                 class="btn btn-secondary"
                 style="width: 100%; border-color: var(--accent-purple); color: var(--accent-purple); display: inline-flex; align-items: center; justify-content: center; gap: 8px;">

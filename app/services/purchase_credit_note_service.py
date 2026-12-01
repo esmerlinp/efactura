@@ -35,7 +35,7 @@ class PurchaseCreditNoteService:
 
     @classmethod
     def _get_next_number(cls, owner_uid=None, company_id=None):
-        from google.cloud.firestore import Transaction
+        from google.cloud import firestore
         transaction = db_firestore.transaction()
         @firestore.transactional
         def increment(transaction):
